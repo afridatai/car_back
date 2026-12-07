@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { ConfigModule } from '@nestjs/config';
 import { AuthGatewayController } from './auth.gateway.controller';
 import { UserGatewayController } from './user.gateway.controller';
 import { MicroserviceClientsModule } from './clients.module';
@@ -14,9 +15,14 @@ import { CancellationPolicyGatewayController } from './cancellation-policy.gatew
 import { MessageGatewayController } from './message.gateway.controller';
 import { PaymentGatewayController } from './payment.gateway.controller';
 import { CarTypeGatewayController } from './car-type.gateway.controller';
+import { AttributionGatewayController } from './attribution/attribution.gateway.controller';
+import { ZomaAttributionService } from './attribution/zoma-attribution.service';
 
 @Module({
-  imports: [MicroserviceClientsModule],
+  imports: [
+    ConfigModule.forRoot({ isGlobal: true }),
+    MicroserviceClientsModule,
+  ],
   controllers: [
     AuthGatewayController,
     UserGatewayController,
@@ -32,6 +38,8 @@ import { CarTypeGatewayController } from './car-type.gateway.controller';
     MessageGatewayController,
     PaymentGatewayController,
     CarTypeGatewayController,
+    AttributionGatewayController,
   ],
+  providers: [ZomaAttributionService],
 })
 export class GatewayModule {}
