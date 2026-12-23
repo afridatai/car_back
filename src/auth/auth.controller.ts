@@ -10,6 +10,8 @@ import {
   PhoneVerifyResendDto,
   AuthRequestPasswordResetDto,
   AuthResetPasswordDto,
+  EmailOtpRequestDto,
+  EmailOtpVerifyDto,
 } from './auth.entity';
 import { Public } from '../common/decorator/public.decorator';
 import { IResponse } from '../common/types';
@@ -130,6 +132,31 @@ export class AuthMessageController {
       console.log('Current user:', user, data.body);
       await this.usecases.verifyPhoneResend(data.body.phone);
       return new IResponse(true, 'resned code is sent successfully');
+    } catch (error) {
+      handleCatch(error);
+    }
+  }
+
+  @Public()
+  @MessagePattern(PATTERNS.AUTH_EMAIL_OTP_REQUEST)
+  async requestEmailOtp(@Payload() data: { body: EmailOtpRequestDto }) {
+    try {
+      await this.usecases.requestEmailOtp(data.body.email);
+      return new IResponse(
+        true,
+        'If an account with that email exists, a verification code has been sent.',
+      );
+    } catch (error) {
+      handleCatch(error);
+    }
+  }
+
+  @Public()
+  @MessagePattern(PATTERNS.AUTH_EMAIL_OTP_VERIFY)
+  async verifyEmailOtp(@Payload() data: { body: EmailOtpVerifyDto }) {
+    try {
+      await this.usecases.verifyEmailOtp(data.body.email, data.body.otp);
+      return new IResponse(true, 'Email is verified successfully');
     } catch (error) {
       handleCatch(error);
     }

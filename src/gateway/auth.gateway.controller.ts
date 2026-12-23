@@ -22,6 +22,8 @@ import {
   AuthResetPasswordDto,
   PhoneVerifyDto,
   PhoneVerifyResendDto,
+  EmailOtpRequestDto,
+  EmailOtpVerifyDto,
 } from '../auth/auth.entity';
 import { FileFieldsInterceptor } from '@nestjs/platform-express';
 import multer from 'multer';
@@ -142,6 +144,16 @@ export class AuthGatewayController {
 
       body,
     });
+  }
+
+  @Post('email-otp/request')
+  async requestEmailOtp(@Body() body: EmailOtpRequestDto) {
+    return this.authClient.send(PATTERNS.AUTH_EMAIL_OTP_REQUEST, { body });
+  }
+
+  @Post('email-otp/verify')
+  async verifyEmailOtp(@Body() body: EmailOtpVerifyDto) {
+    return this.authClient.send(PATTERNS.AUTH_EMAIL_OTP_VERIFY, { body });
   }
 
   @Post('superAdmin')
