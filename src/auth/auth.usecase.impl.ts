@@ -21,6 +21,7 @@ import { RpcException } from '@nestjs/microservices';
 import { IResponse } from '../common/types';
 import { uploadToSpaces } from '../config/cloudinary/upload';
 import { sendSms } from '../utils/sendSms';
+import { sendEmailOtp } from '../utils/sendEmail';
 import { randomInt } from 'crypto';
 
 /**
@@ -30,12 +31,93 @@ export function generateOtp6(): string {
   const num = randomInt(0, 1_000_000); // 0..999999
   return num.toString().padStart(6, '0');
 }
+
+const OTP_MAX_ATTEMPTS = 5;
+const OTP_RESEND_COOLDOWN_MS = 60 * 1000;
+
+type OtpUser = {
+  id: string;
+  phone?: string | null;
+  otp?: string | null;
+  otpExpiresAt?: Date | null;
+  otpAttempts?: number | null;
+  otpLastSentAt?: Date | null;
+};
+
 @Injectable()
 export class AuthUseCaseImpl {
   constructor(
     private readonly authRepository: AuthRepository,
     private readonly jwtService: JwtService,
   ) {}
+
+  private assertResendCooldown(user: OtpUser) {
+    if (user.otpLastSentAt) {
+      const elapsed = Date.now() - new Date(user.otpLastSentAt).getTime();
+      if (elapsed < OTP_RESEND_COOLDOWN_MS) {
+        const wait = Math.ceil((OTP_RESEND_COOLDOWN_MS - elapsed) / 1000);
+        throw new RpcException({
+          statusCode: 429,
+          message: `Please wait ${wait} seconds before requesting a new code.`,
+        });
+      }
+    }
+  }
+
+  /** Store a fresh OTP, then send it. Throws RpcException if SMS delivery fails. */
+  private async issueOtp(user: OtpUser) {
+    const nums = generateOtp6();
+    await this.authRepository.changeUserOtp(user.id, nums);
+    try {
+      await sendSms(nums, user.phone!);
+    } catch (err) {
+      throw new RpcException({
+        statusCode: 502,
+        message:
+          'We could not send the verification code by SMS. Please try resending in a moment.',
+      });
+    }
+    return nums;
+  }
+
+  /** Validate an OTP: expiry, attempt limit, clears on success. Throws RpcException on failure. */
+  private async assertValidOtp(user: OtpUser, otp: string) {
+    if (!user.otp) {
+      throw new RpcException({
+        statusCode: 400,
+        message: 'No verification code is active. Please request a new code.',
+      });
+    }
+    if (user.otpExpiresAt && new Date(user.otpExpiresAt).getTime() < Date.now()) {
+      await this.authRepository.clearOtp(user.id);
+      throw new RpcException({
+        statusCode: 400,
+        message: 'The verification code has expired. Please request a new code.',
+      });
+    }
+    if ((user.otpAttempts ?? 0) >= OTP_MAX_ATTEMPTS) {
+      await this.authRepository.clearOtp(user.id);
+      throw new RpcException({
+        statusCode: 429,
+        message: 'Too many incorrect attempts. Please request a new code.',
+      });
+    }
+    if (user.otp !== otp) {
+      const updated = await this.authRepository.incrementOtpAttempts(user.id);
+      if ((updated.otpAttempts ?? 0) >= OTP_MAX_ATTEMPTS) {
+        await this.authRepository.clearOtp(user.id);
+        throw new RpcException({
+          statusCode: 429,
+          message: 'Too many incorrect attempts. Please request a new code.',
+        });
+      }
+      throw new RpcException({
+        statusCode: 400,
+        message: 'The OTP you entered is incorrect. Please try again.',
+      });
+    }
+    await this.authRepository.clearOtp(user.id);
+  }
 
   async register(data: AuthRegisterDto): Promise<any> {
     const roleName = data.role;
@@ -100,9 +182,30 @@ export class AuthUseCaseImpl {
       );
     }
 
-    await sendSms(nums, data.phone);
+    try {
+      await sendSms(nums, data.phone);
+    } catch (err) {
+      // User row already exists; tell the client to use resend instead of re-registering.
+      throw new RpcException({
+        statusCode: 502,
+        message:
+          'Your account was created but we could not send the verification code by SMS. Please use resend code to try again.',
+      });
+    }
 
-    return user;
+    // Email OTP is secondary: phone is the primary verification channel,
+    // so an email failure must not fail registration. Report it via flag.
+    let emailOtpSent = false;
+    if (data.email) {
+      try {
+        await this.issueEmailOtp(user);
+        emailOtpSent = true;
+      } catch (err) {
+        console.error('Email OTP send failed during register:', err);
+      }
+    }
+
+    return { ...user, emailOtpSent };
   }
 
   async login(data: AuthLoginDto): Promise<{ user: User; tokens: AuthTokens }> {
@@ -131,13 +234,11 @@ export class AuthUseCaseImpl {
     }
 
     if (!user.isVerified) {
-      const nums = generateOtp6();
-
-      await sendSms(nums, user.phone!);
-      await this.authRepository.changeUserOtp(user.id, nums);
+      this.assertResendCooldown(user);
+      await this.issueOtp(user); // throws 502 with a clear message if SMS fails
       throw new RpcException({
         statusCode: 400,
-        message: 'verify first', //+ ` (${nums})`,
+        message: 'verify first',
       });
     }
     if (!user.isActive) {
@@ -187,13 +288,11 @@ export class AuthUseCaseImpl {
       !user?.isSuperAdmin && !user.isVerified,
     );
     if (!user?.isSuperAdmin && !user.isVerified) {
-      const nums = generateOtp6();
-
-      await sendSms(nums, user.phone!);
-      await this.authRepository.changeUserOtp(user.id, nums);
+      this.assertResendCooldown(user);
+      await this.issueOtp(user); // throws 502 with a clear message if SMS fails
       throw new RpcException({
         statusCode: 400,
-        message: 'verify first', //+ ` (${nums})`,
+        message: 'verify first',
       });
     }
     if (!user.isActive) {
@@ -217,10 +316,8 @@ export class AuthUseCaseImpl {
     if (!user)
       throw new RpcException('This phone number does not match any account.');
 
-    const nums = generateOtp6();
-    await this.authRepository.changeUserOtp(user.id, nums);
-
-    await sendSms(nums, user.phone!);
+    this.assertResendCooldown(user);
+    await this.issueOtp(user);
     return new IResponse(true, 'OTP sent successfully');
   }
 
@@ -229,12 +326,7 @@ export class AuthUseCaseImpl {
     const user = await this.authRepository.findByPhone(data.phoneNumber);
     if (!user) throw new RpcException('User not found');
 
-    if (user.otp !== data.otp) {
-      throw new RpcException({
-        statusCode: 400,
-        message: 'The OTP you entered is incorrect. Please try again.',
-      });
-    }
+    await this.assertValidOtp(user, data.otp);
     const hashedPassword = await bcrypt.hash(data.newPassword, 10);
     await this.authRepository.updatePassword(user.id, hashedPassword);
 
@@ -293,20 +385,96 @@ export class AuthUseCaseImpl {
 
   // ----------------- Email Verification -----------------
 
-  async verifyEmail(data: AuthVerifyEmailDto): Promise<void> {
-    const userId = await this.authRepository.verifyEmailToken(data.token);
-    if (!userId) throw new RpcException('Invalid verification token');
+  /** Generate, store (hashed) and email a fresh email OTP. Throws RpcException 502 on SMTP failure. */
+  private async issueEmailOtp(user: { id: string; email?: string | null }) {
+    const code = generateOtp6();
+    const hash = await bcrypt.hash(code, 10);
+    await this.authRepository.setEmailOtp(user.id, hash);
+    try {
+      await sendEmailOtp(user.email!, code);
+    } catch (err) {
+      console.error('Email OTP send failed:', err);
+      throw new RpcException({
+        statusCode: 502,
+        message:
+          'We could not send the verification code by email. Please try again in a moment.',
+      });
+    }
+  }
 
-    await this.authRepository.markEmailAsVerified(userId);
+  /**
+   * Request/resend email OTP. Generic success when the email is unknown
+   * (no account enumeration); nothing is sent in that case.
+   */
+  async requestEmailOtp(email: string): Promise<void> {
+    const user: any = await this.authRepository.findByEmail(email);
+    if (!user) return;
+    if (user.emailVerifiedAt) return; // already verified, nothing to send
+    if (user.emailOtpLastSentAt) {
+      const elapsed = Date.now() - new Date(user.emailOtpLastSentAt).getTime();
+      if (elapsed < OTP_RESEND_COOLDOWN_MS) {
+        const wait = Math.ceil((OTP_RESEND_COOLDOWN_MS - elapsed) / 1000);
+        throw new RpcException({
+          statusCode: 429,
+          message: `Please wait ${wait} seconds before requesting a new code.`,
+        });
+      }
+    }
+    await this.issueEmailOtp(user);
+  }
+
+  async verifyEmailOtp(email: string, otp: string): Promise<void> {
+    const user: any = await this.authRepository.findByEmail(email);
+    if (!user || !user.emailOtpHash) {
+      throw new RpcException({
+        statusCode: 400,
+        message: 'No verification code is active. Please request a new code.',
+      });
+    }
+    if (
+      user.emailOtpExpiresAt &&
+      new Date(user.emailOtpExpiresAt).getTime() < Date.now()
+    ) {
+      await this.authRepository.clearEmailOtp(user.id);
+      throw new RpcException({
+        statusCode: 400,
+        message: 'The verification code has expired. Please request a new code.',
+      });
+    }
+    if ((user.emailOtpAttempts ?? 0) >= OTP_MAX_ATTEMPTS) {
+      await this.authRepository.clearEmailOtp(user.id);
+      throw new RpcException({
+        statusCode: 429,
+        message: 'Too many incorrect attempts. Please request a new code.',
+      });
+    }
+    const ok = await bcrypt.compare(otp, user.emailOtpHash);
+    if (!ok) {
+      const updated: any =
+        await this.authRepository.incrementEmailOtpAttempts(user.id);
+      if ((updated.emailOtpAttempts ?? 0) >= OTP_MAX_ATTEMPTS) {
+        await this.authRepository.clearEmailOtp(user.id);
+        throw new RpcException({
+          statusCode: 429,
+          message: 'Too many incorrect attempts. Please request a new code.',
+        });
+      }
+      throw new RpcException({
+        statusCode: 400,
+        message: 'The OTP you entered is incorrect. Please try again.',
+      });
+    }
+    await this.authRepository.markEmailAsVerified(user.id);
+  }
+
+  /** Back-compat: token field now carries the 6-digit code, email identifies the user. */
+  async verifyEmail(data: AuthVerifyEmailDto & { email?: string }): Promise<void> {
+    if (!data.email) throw new RpcException('Invalid verification token');
+    await this.verifyEmailOtp(data.email, data.token);
   }
 
   async resendVerification(email: string): Promise<void> {
-    const user = await this.authRepository.findByEmail(email);
-    if (!user) return;
-
-    // if (user.emailVerified) return; // already verified
-
-    await this.authRepository.sendVerificationEmail(user.id, email);
+    await this.requestEmailOtp(email);
   }
 
   async verifyPhone(otp: string, phone: string) {
@@ -319,16 +487,7 @@ export class AuthUseCaseImpl {
       });
     }
 
-    console.log('======================================1', user);
-
-    if (user.otp !== otp) {
-      throw new RpcException({
-        statusCode: 400,
-        message: 'The OTP you entered is incorrect. Please try again.',
-      });
-    }
-
-    console.log('======================================3', user);
+    await this.assertValidOtp(user, otp);
 
     return this.authRepository.changeUserStatus(user.id);
 
@@ -345,10 +504,9 @@ export class AuthUseCaseImpl {
       });
     }
 
-    const nums = generateOtp6();
-    await sendSms(nums, phone);
-
-    return this.authRepository.changeUserOtp(user.id, nums);
+    this.assertResendCooldown(user);
+    await this.issueOtp(user);
+    return new IResponse(true, 'OTP sent successfully');
 
     // TODO: Integrate real email sending service
     // console.log(`Send verification email to ${emaphoneil} for user ${userId}`);

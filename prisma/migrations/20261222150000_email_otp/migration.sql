@@ -1,0 +1,6 @@
+-- Email OTP verification
+ALTER TABLE "User" ADD COLUMN "emailOtpHash" TEXT;
+ALTER TABLE "User" ADD COLUMN "emailOtpExpiresAt" TIMESTAMP(3);
+ALTER TABLE "User" ADD COLUMN "emailOtpAttempts" INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE "User" ADD COLUMN "emailOtpLastSentAt" TIMESTAMP(3);
+ALTER TABLE "User" ADD COLUMN "emailVerifiedAt" TIMESTAMP(3);

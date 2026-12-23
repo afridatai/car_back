@@ -480,10 +480,15 @@ export class BookingRepository {
           },
           updatedPayment.booking!.id,
         );
-        await sendSms(
-          `${payment.booking?.trackingCode}`,
-          payment.payer?.phone!,
-        );
+        try {
+          await sendSms(
+            `${payment.booking?.trackingCode}`,
+            payment.payer?.phone!,
+          );
+        } catch (err) {
+          // Non-critical notification: never roll back a paid booking because SMS failed.
+          console.error('Booking tracking SMS failed:', err);
+        }
 
         // await tx.booking.update({
         //   where: { id: payment.bookingId },

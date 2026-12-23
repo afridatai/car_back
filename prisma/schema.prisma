@@ -102,6 +102,14 @@ model User {
   cars             Car[]
   isActive         Boolean        @default(true)
   otp              String?
+  otpExpiresAt     DateTime?
+  otpAttempts      Int            @default(0)
+  otpLastSentAt    DateTime?
+  emailOtpHash     String?
+  emailOtpExpiresAt DateTime?
+  emailOtpAttempts Int            @default(0)
+  emailOtpLastSentAt DateTime?
+  emailVerifiedAt  DateTime?
   guestBookings    Booking[]      @relation("GuestBookings")
   hostBookings     Booking[]      @relation("HostBookings")
 

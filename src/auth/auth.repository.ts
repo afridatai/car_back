@@ -5,6 +5,7 @@ import { Prisma, Role, User } from '@prisma/client';
 import * as bcrypt from 'bcrypt';
 import { randomBytes } from 'crypto';
 import { AuthRegisterDto } from './auth.entity';
+import { sendEmail } from '../utils/sendEmail';
 
 @Injectable()
 export class AuthRepository {
@@ -60,6 +61,9 @@ export class AuthRepository {
         email,
         phone,
         otp: nums,
+        otpExpiresAt: nums ? new Date(Date.now() + 10 * 60 * 1000) : null,
+        otpAttempts: 0,
+        otpLastSentAt: nums ? new Date() : null,
         password: hashedPassword,
         profilePhoto: files?.profilePhoto,
         guestProfile: {
@@ -89,6 +93,9 @@ export class AuthRepository {
         lastName,
         email,
         otp: nums,
+        otpExpiresAt: nums ? new Date(Date.now() + 10 * 60 * 1000) : null,
+        otpAttempts: 0,
+        otpLastSentAt: nums ? new Date() : null,
         phone,
         password: hashedPassword,
         profilePhoto: files?.profilePhoto || undefined,
@@ -179,33 +186,53 @@ export class AuthRepository {
   // }
 
   // // ----------------- Email Verification -----------------
-  async sendVerificationEmail(otp: string, email: string): Promise<void> {
-    // TODO: Integrate real email sending service
-    // console.log(`Send verification email to ${email} for user ${userId}`);
+  /** Store hashed email OTP with 10-min expiry, reset attempts, stamp send time. */
+  async setEmailOtp(id: string, emailOtpHash: string) {
+    const now = new Date();
+    return this.prisma.user.update({
+      where: { id },
+      data: {
+        emailOtpHash,
+        emailOtpExpiresAt: new Date(now.getTime() + 10 * 60 * 1000),
+        emailOtpAttempts: 0,
+        emailOtpLastSentAt: now,
+      },
+    });
   }
-  async verifyPhone(otp: string, phone: string): Promise<void> {
-    // TODO: Integrate real email sending service
-    // console.log(`Send verification email to ${emaphoneil} for user ${userId}`);
+  async incrementEmailOtpAttempts(id: string) {
+    return this.prisma.user.update({
+      where: { id },
+      data: { emailOtpAttempts: { increment: 1 } },
+    });
   }
-
-  async verifyEmailToken(token: string): Promise<string | null> {
-    // TODO: Implement proper token verification logic
-    // For now, return a userId placeholder
-    return null;
+  async clearEmailOtp(id: string) {
+    return this.prisma.user.update({
+      where: { id },
+      data: { emailOtpHash: null, emailOtpExpiresAt: null, emailOtpAttempts: 0 },
+    });
   }
-
   async markEmailAsVerified(userId: string): Promise<void> {
-    // await this.prisma.user.update({
-    //   where: { id: userId },
-    //   data: { emailVerified: true },
-    // });
+    await this.prisma.user.update({
+      where: { id: userId },
+      data: {
+        emailVerifiedAt: new Date(),
+        emailOtpHash: null,
+        emailOtpExpiresAt: null,
+        emailOtpAttempts: 0,
+      },
+    });
   }
+
+
 
   // ----------------- Reset Password Email -----------------
 
   async sendResetPasswordEmail(email: string, token: string): Promise<void> {
-    // TODO: Integrate real email service
-    console.log(`Send password reset email to ${email}: token=${token}`);
+    await sendEmail(
+      email,
+      'Reset your Wheellol password',
+      `Use this code to reset your Wheellol password: ${token}. If you did not request this, ignore this email.`,
+    );
   }
 
   async createSuperAdmin() {
@@ -240,13 +267,36 @@ export class AuthRepository {
   async changeUserStatus(id: string) {
     return this.prisma.user.update({
       where: { id },
-      data: { isVerified: true },
+      data: {
+        isVerified: true,
+        otp: null,
+        otpExpiresAt: null,
+        otpAttempts: 0,
+      },
     });
   }
   async changeUserOtp(id: string, otp: string) {
+    const now = new Date();
     return this.prisma.user.update({
       where: { id },
-      data: { otp: otp },
+      data: {
+        otp,
+        otpExpiresAt: new Date(now.getTime() + 10 * 60 * 1000),
+        otpAttempts: 0,
+        otpLastSentAt: now,
+      },
+    });
+  }
+  async incrementOtpAttempts(id: string) {
+    return this.prisma.user.update({
+      where: { id },
+      data: { otpAttempts: { increment: 1 } },
+    });
+  }
+  async clearOtp(id: string) {
+    return this.prisma.user.update({
+      where: { id },
+      data: { otp: null, otpExpiresAt: null, otpAttempts: 0 },
     });
   }
 }

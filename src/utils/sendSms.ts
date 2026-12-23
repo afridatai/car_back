@@ -1,67 +1,66 @@
 import axios, { AxiosResponse } from 'axios';
 
-/**
- * Interface for the AfroMessage API response
- */
 interface AfroMessageResponse {
   acknowledge: 'success' | 'error';
   message?: string;
   [key: string]: any;
 }
 
+/** Normalize an Ethiopian mobile number to E.164 (+2519XXXXXXXX / +2517XXXXXXXX). Throws on invalid input. */
+export function normalizeEthiopianPhone(phone: string): string {
+  const cleaned = String(phone ?? '').replace(/[\s\-()]/g, '');
+  const match = cleaned.match(/^(?:\+251|251|0)?([79]\d{8})$/);
+  if (!match) {
+    throw new Error(`Invalid Ethiopian phone number: ${phone}`);
+  }
+  return `+251${match[1]}`;
+}
+
 /**
- * Sends an SMS message using the AfroMessage API
- * @param message - The text message to send
- * @param phone - The recipient phone number
+ * Sends an SMS message using the AfroMessage API.
+ * Throws on missing config, invalid phone, or provider rejection —
+ * callers must surface the failure instead of reporting success.
  */
 export async function sendSms(message: string, phone: string): Promise<void> {
+  const text = /^\d{6}$/.test(message)
+    ? `Your Wheellol verification code is ${message}. It expires in 10 minutes. Do not share it with anyone.`
+    : message;
   const baseUrl = 'https://api.afromessage.com/api/send';
-  //   const token = process.env.AFRO_MESSAGE_API_KEY;
-  const token =
-    'eyJhbGciOiJIUzI1NiJ9.eyJpZGVudGlmaWVyIjoiNjR5YmVZUFBtc2UwUmhxT2p1b3d2TnNnZU42aVAycGoiLCJleHAiOjE5MjE2MDQ5MjIsImlhdCI6MTc2MzgzODUyMiwianRpIjoiYzUzODAzY2ItZDg4Mi00OTEyLTk3OTctOTgzNjMzOWUxMjljIn0.IW6JP9BJ2tYC_udqiInDb5VY5SMVuXBxGD1XdIA1wBA';
-
+  const token = process.env.AFRO_MESSAGE_API_KEY;
   if (!token) {
-    console.error(
+    throw new Error(
       'AFRO_MESSAGE_API_KEY is not defined in environment variables.',
     );
-    return;
   }
-
+  const to = normalizeEthiopianPhone(phone);
   const headers = {
     Authorization: `Bearer ${token}`,
     'Content-Type': 'application/json',
   };
-
-  const body = {
-    to: phone,
-    message,
-    sender: 'afridatai', // Optional field — uncomment if needed
-  };
-
+  const body = { to, message: text, sender: process.env.AFRO_SENDER || 'AfriDATAi' };
   try {
     const result: AxiosResponse<AfroMessageResponse> = await axios.post(
       baseUrl,
       body,
       { headers },
     );
-
     if (result.status === 200) {
       const json = result.data;
-
       if (json.acknowledge === 'success') {
-        console.log('✅ SMS sent successfully via AfroMessage');
+        console.log('SMS sent successfully via AfroMessage');
       } else {
-        console.error('⚠️ AfroMessage API responded with error:', json);
+        throw new Error(`AfroMessage rejected SMS: ${JSON.stringify(json)}`);
       }
     } else {
-      console.error(
-        `❌ HTTP error: ${result.status} - ${JSON.stringify(result.data)}`,
+      throw new Error(
+        `AfroMessage HTTP ${result.status}: ${JSON.stringify(result.data)}`,
       );
     }
   } catch (error: any) {
     console.error(
-      '🚨 Error sending SMS:',
+      'Error sending SMS:',
       error?.response?.data || error.message || error,
     );
+    throw error;
   }
 }

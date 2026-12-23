@@ -97,6 +97,22 @@ export interface AuthVerifyEmailDto {
   token: string;
 }
 
+export class EmailOtpRequestDto {
+  @ApiProperty()
+  @IsEmail({}, { message: 'Email must be valid' })
+  email: string;
+}
+
+export class EmailOtpVerifyDto {
+  @ApiProperty()
+  @IsEmail({}, { message: 'Email must be valid' })
+  email: string;
+
+  @ApiProperty()
+  @IsString()
+  otp: string;
+}
+
 export class AuthMfaDto {
   @ApiProperty()
   code: string;
